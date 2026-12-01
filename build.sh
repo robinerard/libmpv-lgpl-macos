@@ -73,7 +73,7 @@ meson_static dav1d -Denable_tools=false -Denable_tests=false
 echo "== FFmpeg (LGPL 2.1+)"
 (cd "$src/ffmpeg" && ./configure --prefix="$prefix" --enable-shared --disable-static --disable-programs \
 	--disable-doc --disable-debug --disable-gpl --disable-nonfree --disable-version3 --disable-autodetect \
-	--enable-pthreads --enable-zlib --enable-bzlib --enable-iconv --enable-videotoolbox --enable-audiotoolbox \
+	--enable-pthreads --enable-zlib --enable-bzlib --enable-iconv --extra-libs=-liconv --enable-videotoolbox --enable-audiotoolbox \
 	--enable-securetransport --enable-libdav1d --pkg-config-flags=--static \
 	--arch="$arch" --extra-cflags="$CFLAGS" --extra-ldflags="$LDFLAGS" --install-name-dir='@rpath' \
 	&& make -j"$jobs" && make install)
