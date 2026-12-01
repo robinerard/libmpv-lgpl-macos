@@ -1,0 +1,109 @@
+name: mpv LGPL macOS
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  medias:
+    name: Médias de test
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: ffmpeg (sert uniquement à fabriquer les vidéos de test)
+        run: brew install ffmpeg
+      - name: Fabrication
+        run: python3 test_lecture_libmpv.py --generate-only --ffmpeg "$(brew --prefix)/bin/ffmpeg" --out medias
+      - uses: actions/upload-artifact@v7
+        with:
+          name: medias
+          path: medias/
+          retention-days: 1
+
+  build:
+    name: libmpv ${{ matrix.arch }}
+    needs: medias
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+          - arch: x86_64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    env:
+      RGS_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Outils de compilation
+        run: brew install meson ninja nasm pkg-config cmake
+
+      - name: Compilation
+        shell: bash
+        run: |
+          mkdir -p logs
+          bash build.sh "$RUNNER_TEMP/work" 2>&1 | tee logs/1-compilation.log
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: medias
+          path: medias
+
+      - name: Préparation de Python
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install python-mpv
+
+      - name: Contrôle (chargement, licence, filtres, symboles)
+        shell: bash
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" verif_libmpv.py "$RUNNER_TEMP/work/out" "$RGS_ARCH" 2>&1 | tee logs/2-controle.log
+
+      - name: Test de lecture (14 vidéos, amerge, pan, anull)
+        shell: bash
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" test_lecture_libmpv.py --lib "$RUNNER_TEMP/work/out" --out medias 2>&1 | tee logs/3-lecture.log
+
+      # Les étapes suivantes ne s'exécutent que si tout ce qui précède a réussi.
+      - name: Assemblage du paquet
+        run: |
+          pkg="RGS_MPV_$RGS_ARCH"
+          mkdir -p "paquet/$pkg/lib"
+          cp "$RUNNER_TEMP"/work/out/*.dylib "paquet/$pkg/lib/"
+          cp verif_libmpv.py "paquet/$pkg/"
+          {
+            echo "libmpv LGPL ($RGS_ARCH), compilé par GitHub Actions"
+            echo "Exécution : $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "Recette (commit) : $GITHUB_SHA"
+            echo "Sources exactes : sources-mpv-$RGS_ARCH.tar.gz"
+            echo; echo "SHA-256 des archives sources :"; cat "$RUNNER_TEMP/work/SHA256-sources.txt"
+            echo; echo "SHA-256 des bibliothèques :"; (cd "paquet/$pkg" && shasum -a 256 lib/*)
+          } > "paquet/$pkg/PROVENANCE.txt"
+          cp logs/2-controle.log logs/3-lecture.log "paquet/$pkg/"
+          tar -czf "paquet/$pkg.tar.gz" -C paquet "$pkg"
+          cp "$RUNNER_TEMP/work/dist/sources-mpv-$RGS_ARCH.tar.gz" paquet/
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: RGS_MPV_${{ matrix.arch }}
+          path: |
+            paquet/RGS_MPV_${{ matrix.arch }}.tar.gz
+            paquet/sources-mpv-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+
+      - name: Journaux
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: journaux-${{ matrix.arch }}
+          path: |
+            logs/
+            ${{ runner.temp }}/work/src/mpv/build/meson-logs/meson-log.txt
+            ${{ runner.temp }}/work/src/ffmpeg/ffbuild/config.log
+          if-no-files-found: ignore
