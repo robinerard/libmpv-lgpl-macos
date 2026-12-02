@@ -1,0 +1,83 @@
+name: hunspell sans readline macOS
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: hunspell ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+          - arch: x86_64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - name: Compilation
+        shell: bash
+        run: |
+          set -eo pipefail
+          export MACOSX_DEPLOYMENT_TARGET=12.0
+          export CFLAGS="-O2 -arch ${{ matrix.arch }}" CXXFLAGS="-O2 -arch ${{ matrix.arch }}" LDFLAGS="-arch ${{ matrix.arch }}"
+          W="$RUNNER_TEMP/h"; mkdir -p "$W/archive"; cd "$W"
+          curl -fL --retry 5 -o archive/hunspell-1.7.2.tar.gz \
+            https://github.com/hunspell/hunspell/releases/download/v1.7.2/hunspell-1.7.2.tar.gz
+          echo "11ddfa39afe28c28539fe65fc4f1592d410c1e9b6dd7d8a91ca25d85e9ec65b8  archive/hunspell-1.7.2.tar.gz" | shasum -a 256 -c -
+          tar -xzf archive/hunspell-1.7.2.tar.gz
+          cd hunspell-1.7.2
+          ./configure --prefix="$W/prefix" --disable-shared --enable-static --without-ui --without-readline --disable-nls
+          make -j"$(sysctl -n hw.ncpu)"
+          make install
+          mkdir -p "$W/out"
+          cp "$W/prefix/bin/hunspell" "$W/out/hunspell"
+          codesign --force --sign - "$W/out/hunspell"
+          echo "W=$W" >> "$GITHUB_ENV"
+
+      - name: Contrôles
+        shell: bash
+        run: |
+          set -eo pipefail
+          B="$W/out/hunspell"
+          echo "== bibliothèques liées"; otool -L "$B"
+          if otool -L "$B" | tail -n +2 | awk '$1 !~ /^\/usr\/lib\// && $1 !~ /^\/System\// {print; bad=1} END {exit bad}'; then echo "OK : uniquement le système"; else echo "ÉCHEC : dépendance externe"; exit 1; fi
+          if otool -L "$B" | grep -Ei "readline|ncurses|libedit|intl"; then echo "ÉCHEC : readline ou voisines"; exit 1; fi
+          echo "== architecture"; lipo -archs "$B" | grep -qx "${{ matrix.arch }}" && echo OK
+          echo "== macOS minimum"; vtool -show-build "$B" | grep -E "minos"
+          vtool -show-build "$B" | awk '/minos/ {split($2,v,"."); if (v[1]+0 > 13) exit 1}' && echo "OK (<= 13)"
+          echo "== mode pipe (-a) avec un mini dictionnaire"
+          mkdir -p "$W/dic"; printf 'SET UTF-8\n' > "$W/dic/t.aff"; printf '2\nbonjour\nmonde\n' > "$W/dic/t.dic"
+          out="$(printf 'bonjour\nmondee\n' | "$B" -d "$W/dic/t" -a -i utf-8)"
+          echo "$out"
+          echo "$out" | grep -q '^\*' && echo "$out" | grep -q '^&\|^#' && echo "OK : mot juste et mot faux reconnus"
+          "$B" -v | head -1
+          chmod +x "$B"
+          mkdir -p "paquet/hunspell_$ARCH"; cp "$B" "paquet/hunspell_$ARCH/hunspell"
+        env:
+          ARCH: ${{ matrix.arch }}
+
+      - name: Paquet
+        shell: bash
+        run: |
+          set -eo pipefail
+          P="paquet/hunspell_${{ matrix.arch }}"
+          { echo "hunspell 1.7.2 sans readline (${{ matrix.arch }}), compilé par GitHub Actions"
+            echo "Exécution : $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "Sources exactes : hunspell-1.7.2.tar.gz, SHA-256 11ddfa39afe28c28539fe65fc4f1592d410c1e9b6dd7d8a91ca25d85e9ec65b8"
+            echo "Licence : MPL 1.1 / GPL 2+ / LGPL 2.1+ (voir les sources)"
+            (cd "$P" && shasum -a 256 hunspell); } > "$P/PROVENANCE.txt"
+          cp "$W/archive/hunspell-1.7.2.tar.gz" "$P/"
+          cp "$W/hunspell-1.7.2/COPYING" "$W/hunspell-1.7.2/COPYING.LESSER" "$W/hunspell-1.7.2/COPYING.MPL" "$P/" 2>/dev/null || true
+          tar -czf "hunspell_${{ matrix.arch }}.tar.gz" -C paquet "hunspell_${{ matrix.arch }}"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: HUNSPELL_${{ matrix.arch }}
+          path: hunspell_${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
