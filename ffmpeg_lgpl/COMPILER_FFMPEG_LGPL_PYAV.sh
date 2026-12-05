@@ -161,6 +161,8 @@ def ver(x):
     return tuple(int(p) for p in x.split("."))
 syms = sorted({l.strip() for l in open(f_liste) if l.strip()})
 fws = sorted({l.strip() for l in open(f_fw) if l.strip()})
+RX_COM = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)           # commentaires : ignorés
+RX_PRE = re.compile(r"^[ \t]*#(?:[^\n\\]|\\\n|\\.)*$", re.M)  # lignes de préprocesseur : ignorées
 textes = []
 for fw in fws:
     d = os.path.join(sdk, fw.lstrip("/"), "Headers")
@@ -168,29 +170,40 @@ for fw in fws:
         for n in fichiers:
             if n.endswith(".h"):
                 try:
-                    textes.append(open(os.path.join(racine, n), errors="ignore").read())
+                    t = open(os.path.join(racine, n), errors="ignore").read()
                 except OSError:
-                    pass
-PAT = [
-    (re.compile(r"macos\(\s*([0-9]+(?:\.[0-9]+)*)"), lambda m: m.group(1)),
-    (re.compile(r"STARTING\(\s*([0-9]+)_([0-9]+)"), lambda m: m.group(1) + "." + m.group(2)),
-    (re.compile(r"__MAC_([0-9]+)_([0-9]+)"), lambda m: m.group(1) + "." + m.group(2)),
-    (re.compile(r"MAC_OS_X_VERSION_([0-9]+)_([0-9]+)"), lambda m: m.group(1) + "." + m.group(2)),
-]
+                    continue
+                textes.append(RX_PRE.sub(" ", RX_COM.sub(" ", t)))
+# Premier marqueur de disponibilité de la déclaration (jamais la version de dépréciation, qui vient après)
+PAT = re.compile(
+    r"macos\(\s*([0-9]+(?:\.[0-9]+)?)"
+    r"|STARTING\(\s*([0-9]+)_([0-9]+)"
+    r"|__MAC_([0-9]+)_([0-9]+)"
+    r"|MAC_OS_X_VERSION_([0-9]+)_([0-9]+)"
+)
+def premier(bloc):
+    m = PAT.search(bloc)
+    if not m:
+        return None
+    g = m.groups()
+    if g[0]:
+        return g[0]
+    for i in (1, 3, 5):
+        if g[i]:
+            return g[i] + "." + g[i + 1]
 def introduit(nom):
     nom = nom.lstrip("_")
-    motif = re.compile(r"\b" + re.escape(nom) + r"\b")
+    # déclaration : nom suivi de « ( », « ; », « [ », « = » ou d'une macro de disponibilité
+    motif = re.compile(r"\b" + re.escape(nom) + r"\b(?=\s*(?:\(|;|\[|=|[A-Z_]{3,}))")
     meilleur = None
     for t in textes:
         for m in motif.finditer(t):
             debut = max(t.rfind(";", 0, m.start()), t.rfind("}", 0, m.start())) + 1
             fin = t.find(";", m.end())
             bloc = t[debut:(fin if fin != -1 else m.end() + 600)]
-            for rx, conv in PAT:
-                for r in rx.finditer(bloc):
-                    v = conv(r)
-                    if meilleur is None or ver(v) > ver(meilleur):
-                        meilleur = v
+            v = premier(bloc)
+            if v and (meilleur is None or ver(v) > ver(meilleur)):
+                meilleur = v
     return meilleur
 trop_recents, inconnus = [], []
 for s in syms:
