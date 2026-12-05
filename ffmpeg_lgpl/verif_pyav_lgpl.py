@@ -176,6 +176,22 @@ def decoder(chemin, type_flux, hw=False):
         return n, cc.name, cc.is_hwaccel, detail
 
 
+TOLERE_VT = os.environ.get("RGS_TOLERE_VT") == "1"   # machines virtuelles (GitHub) : pas d'encodeur VideoToolbox
+
+
+def genere_ou_ignore(nom, fonction_ecriture):
+    """Écrit le fichier de test. Retourne False (sans échec) si l'encodeur VideoToolbox est
+    indisponible et que RGS_TOLERE_VT=1 ; sinon l'erreur remonte et compte comme échec."""
+    try:
+        fonction_ecriture()
+        return True
+    except Exception as e:  # noqa: BLE001
+        if not TOLERE_VT:
+            raise
+        print(f"  IGNORÉ {nom} : encodeur VideoToolbox indisponible ici ({e!r}) -> à tester sur un vrai Mac")
+        return False
+
+
 def teste(nom, fonction):
     try:
         fonction()
@@ -196,7 +212,8 @@ if not args.no_encode:
 
     def t_h264():
         p = os.path.join(tmp, "h264_720p.mp4")
-        ecrire_video(p, "h264_videotoolbox", 1280, 720, "yuv420p", debit=4_000_000)
+        if not genere_ou_ignore("H.264", lambda: ecrire_video(p, "h264_videotoolbox", 1280, 720, "yuv420p", debit=4_000_000)):
+            return
         n, nom, _, d = decoder(p, "video")
         verifie(n > 0 and nom == "h264", f"H.264 {d} logiciel : {n} images décodées ({nom})")
         n, nom, hw, d = decoder(p, "video", hw=True)
@@ -205,7 +222,8 @@ if not args.no_encode:
 
     def t_hevc():
         p = os.path.join(tmp, "hevc_720p.mp4")
-        ecrire_video(p, "hevc_videotoolbox", 1280, 720, "yuv420p", debit=4_000_000)
+        if not genere_ou_ignore("HEVC", lambda: ecrire_video(p, "hevc_videotoolbox", 1280, 720, "yuv420p", debit=4_000_000)):
+            return
         n, nom, _, d = decoder(p, "video")
         verifie(n > 0 and nom == "hevc", f"HEVC {d} logiciel : {n} images décodées ({nom})")
         n, nom, hw, d = decoder(p, "video", hw=True)
