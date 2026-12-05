@@ -65,3 +65,27 @@ jobs:
           name: journaux-${{ matrix.arch }}
           path: ffmpeg_lgpl/ffmpeg_lgpl_build_${{ matrix.arch }}/logs
           if-no-files-found: ignore
+
+  # Test de chargement sur un macOS plus ancien que celui de la compilation (macos-15) :
+  # un symbole trop récent fait échouer l'import. Seul arm64 est testable (plus de runner Intel ancien).
+  test-macos-ancien:
+    needs: build
+    runs-on: macos-14
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: PYAV_LGPL_arm64
+          path: ${{ runner.temp }}/dl
+
+      - name: Import de av sur macOS ancien
+        run: |
+          set -euo pipefail
+          sw_vers
+          python3 -m venv "$RUNNER_TEMP/venv"
+          sp="$("$RUNNER_TEMP/venv/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
+          tar -xzf "$RUNNER_TEMP/dl/PYAV_LGPL_arm64.tar.gz" -C "$sp"
+          "$RUNNER_TEMP/venv/bin/python" -c "import av; print(av.__version__, av.library_versions, av.codec.hwaccel.hwdevices_available())"
