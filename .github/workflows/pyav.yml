@@ -32,6 +32,7 @@ jobs:
         working-directory: ffmpeg_lgpl
         env:
           VENV_DIR: ${{ runner.temp }}/venv
+          RGS_TOLERE_VT: "1"   # machine virtuelle : pas d'encodeur VideoToolbox, tests H.264/HEVC ignorés
         run: bash COMPILER_FFMPEG_LGPL_PYAV.sh
 
       - name: Empaquetage
