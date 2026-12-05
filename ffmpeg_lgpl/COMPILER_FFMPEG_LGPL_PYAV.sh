@@ -146,11 +146,77 @@ verif_strings() {   # (c) pas de GPL / nonfree / version3 dans les chaînes de c
 	echo "  OK     (c) strings : ni --enable-gpl, ni --enable-nonfree, ni --enable-version3 ; pas de libx264/libx265"
 }
 
+verif_symboles_apple() {   # (h) symboles Apple importés : aucun introduit après la cible (13.0)
+	local sdk liste frameworks f
+	sdk="$(xcrun --sdk macosx --show-sdk-path)"
+	liste="$(mktemp)"; frameworks="$(mktemp)"
+	while IFS= read -r f; do
+		{ nm -u "$f" 2>/dev/null | grep -E '^_(VT|CM|CV|CF|kVT|kCM|kCV|kCF|Audio|AU|kAudio)' || true; } >> "$liste"
+		{ otool -L "$f" | grep -o '/System/Library/Frameworks/[^/]*\.framework' || true; } >> "$frameworks"
+	done < <(liste_binaires | sort -u)
+	"$PY" -I - "$sdk" "$MACOSX_DEPLOYMENT_TARGET" "$liste" "$frameworks" <<'PYEOF' || { rm -f "$liste" "$frameworks"; die "(h) symbole Apple trop récent pour macOS $MACOSX_DEPLOYMENT_TARGET (voir ci-dessus) : désactiver la fonction FFmpeg concernée dans CONFIGURE_ARGS, ne pas relever la cible"; }
+import os, re, sys
+sdk, cible, f_liste, f_fw = sys.argv[1:5]
+def ver(x):
+    return tuple(int(p) for p in x.split("."))
+syms = sorted({l.strip() for l in open(f_liste) if l.strip()})
+fws = sorted({l.strip() for l in open(f_fw) if l.strip()})
+textes = []
+for fw in fws:
+    d = os.path.join(sdk, fw.lstrip("/"), "Headers")
+    for racine, _, fichiers in os.walk(d):
+        for n in fichiers:
+            if n.endswith(".h"):
+                try:
+                    textes.append(open(os.path.join(racine, n), errors="ignore").read())
+                except OSError:
+                    pass
+PAT = [
+    (re.compile(r"macos\(\s*([0-9]+(?:\.[0-9]+)*)"), lambda m: m.group(1)),
+    (re.compile(r"STARTING\(\s*([0-9]+)_([0-9]+)"), lambda m: m.group(1) + "." + m.group(2)),
+    (re.compile(r"__MAC_([0-9]+)_([0-9]+)"), lambda m: m.group(1) + "." + m.group(2)),
+    (re.compile(r"MAC_OS_X_VERSION_([0-9]+)_([0-9]+)"), lambda m: m.group(1) + "." + m.group(2)),
+]
+def introduit(nom):
+    nom = nom.lstrip("_")
+    motif = re.compile(r"\b" + re.escape(nom) + r"\b")
+    meilleur = None
+    for t in textes:
+        for m in motif.finditer(t):
+            debut = max(t.rfind(";", 0, m.start()), t.rfind("}", 0, m.start())) + 1
+            fin = t.find(";", m.end())
+            bloc = t[debut:(fin if fin != -1 else m.end() + 600)]
+            for rx, conv in PAT:
+                for r in rx.finditer(bloc):
+                    v = conv(r)
+                    if meilleur is None or ver(v) > ver(meilleur):
+                        meilleur = v
+    return meilleur
+trop_recents, inconnus = [], []
+for s in syms:
+    v = introduit(s)
+    if v is None:
+        inconnus.append(s)
+    elif ver(v) > ver(cible):
+        trop_recents.append((s, v))
+print(f"  {len(syms)} symboles Apple importés, SDK {sdk}")
+for s, v in trop_recents:
+    print(f"  ÉCHEC  {s} : introduit dans macOS {v} > {cible}")
+if inconnus:
+    print(f"  INFO   {len(inconnus)} symboles sans indication de version dans les en-têtes (considérés anciens) :")
+    print("         " + " ".join(inconnus[:40]) + (" ..." if len(inconnus) > 40 else ""))
+sys.exit(1 if trop_recents else 0)
+PYEOF
+	rm -f "$liste" "$frameworks"
+	echo "  OK     (h) symboles Apple : aucun introduit après macOS $MACOSX_DEPLOYMENT_TARGET d'après les en-têtes du SDK"
+}
+
 lancer_verifications() {
 	etape "Vérifications"
 	verif_strings
 	verif_otool
 	verif_minos
+	verif_symboles_apple
 	local opts=()
 	[ "$DECODE_ONLY" = 1 ] && opts+=(--no-encode)
 	[ -n "$TEST_MEDIA_DIR" ] && opts+=(--media-dir "$TEST_MEDIA_DIR")
@@ -192,7 +258,8 @@ fetch() {   # nom url sha256_attendu(facultatif)
 # =================================================================================================
 # 1. dav1d (statique, lié dans libavcodec : pas de dylib supplémentaire à embarquer)
 # =================================================================================================
-TAMPON="$PREFIX/.ok_ffmpeg_${FFMPEG_VERSION}_dav1d_${DAV1D_VERSION}_${MACOSX_DEPLOYMENT_TARGET}_decode${DECODE_ONLY}"
+CONFIG_REV=2                                      # à incrémenter quand la ligne configure change
+TAMPON="$PREFIX/.ok_ffmpeg_${FFMPEG_VERSION}_rev${CONFIG_REV}_dav1d_${DAV1D_VERSION}_${MACOSX_DEPLOYMENT_TARGET}_decode${DECODE_ONLY}"
 if [ "$FORCE" != 1 ] && [ -f "$TAMPON" ]; then
 	etape "FFmpeg $FFMPEG_VERSION déjà compilé pour cette configuration (FORCE=1 pour refaire)"
 	# on relit quand même les empreintes pour INFO_BUILD.txt
@@ -224,6 +291,7 @@ else
 		--enable-iconv --extra-libs=-liconv                    # libiconv du système (/usr/lib)
 		--enable-videotoolbox --enable-audiotoolbox            # frameworks Apple
 		--enable-libdav1d                                      # AV1 (BSD), statique
+		--disable-filter=transpose_vt                          # exige VTPixelRotationSession : symbole absent des macOS plus anciens
 		--pkg-config-flags=--static
 		--arch="$ARCH"
 		--extra-cflags="$CFLAGS"
