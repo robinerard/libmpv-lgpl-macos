@@ -1,0 +1,66 @@
+# Compile FFmpeg LGPL + PyAV (arm64 et x86_64) avec COMPILER_FFMPEG_LGPL_PYAV.sh.
+# À placer dans .github/workflows/pyav.yml ; les fichiers du script vont dans le dossier ffmpeg_lgpl/ du dépôt.
+name: PyAV LGPL
+on: workflow_dispatch
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+          - arch: x86_64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Outils de compilation
+        run: brew install pkg-config nasm meson ninja
+
+      - name: Venv
+        run: python3 -m venv "$RUNNER_TEMP/venv"
+
+      - name: Compilation et vérifications
+        working-directory: ffmpeg_lgpl
+        env:
+          VENV_DIR: ${{ runner.temp }}/venv
+        run: bash COMPILER_FFMPEG_LGPL_PYAV.sh
+
+      - name: Empaquetage
+        if: success()
+        working-directory: ffmpeg_lgpl
+        env:
+          VENV_DIR: ${{ runner.temp }}/venv
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          sp="$("$VENV_DIR/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
+          mkdir -p "$RUNNER_TEMP/out"
+          cp "ffmpeg_lgpl_$ARCH/INFO_BUILD.txt" "FFMPEG_CONFIGURE_$ARCH.txt" "$RUNNER_TEMP/out/"
+          cp -R "ffmpeg_lgpl_$ARCH/licences" "$RUNNER_TEMP/out/licences"
+          dist="$(cd "$sp" && ls -d av-*.dist-info)"
+          tar -czf "$RUNNER_TEMP/out/PYAV_LGPL_$ARCH.tar.gz" -C "$sp" av "$dist"
+          cp -R "ffmpeg_lgpl_build_$ARCH/archives" "$RUNNER_TEMP/out/sources"
+
+      - name: Livrable
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: PYAV_LGPL_${{ matrix.arch }}
+          path: ${{ runner.temp }}/out
+
+      - name: Journaux
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: journaux-${{ matrix.arch }}
+          path: ffmpeg_lgpl/ffmpeg_lgpl_build_${{ matrix.arch }}/logs
+          if-no-files-found: ignore
